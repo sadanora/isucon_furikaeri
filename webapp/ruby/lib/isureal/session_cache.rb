@@ -19,9 +19,11 @@ module Isureal
     CHANNEL = 'session_invalidation'
     INVALIDATION_LOG = ENV.fetch('ISUREAL_SESSION_INVALIDATION_LOG', '/dev/shm/isureal-session-invalidations')
 
-    def initialize(config)
+    def initialize(config, invalidation_log: INVALIDATION_LOG)
+      @invalidation_log = invalidation_log
       @config = config
       @mutex = Mutex.new
+      @log_mutex = Mutex.new
       @by_token = {}
       @by_user = Hash.new { |h, k| h[k] = [] }
       @generation = 0
@@ -54,7 +56,7 @@ module Isureal
 
     # このプロセスで無効化した。同じサーバのほかのプロセスにも、応答を返す前に伝える
     def invalidated_here(user_id)
-      File.open(INVALIDATION_LOG, File::WRONLY | File::APPEND | File::CREAT, 0o666) { |f| f.write("#{user_id}\n") }
+      File.open(@invalidation_log, File::WRONLY | File::APPEND | File::CREAT, 0o666) { |f| f.write("#{user_id}\n") }
       invalidate_user(user_id)
     rescue SystemCallError => e
       Log.error('failed to write session invalidation log', e.message)
@@ -86,7 +88,7 @@ module Isureal
 
         @pid = Process.pid
         @ready = false
-        @log_pos = File.exist?(INVALIDATION_LOG) ? File.size(INVALIDATION_LOG) : 0
+        @log_pos = File.exist?(@invalidation_log) ? File.size(@invalidation_log) : 0
         Thread.new { listen_loop }
       end
     end
@@ -95,15 +97,20 @@ module Isureal
 
     # 同じサーバのほかのプロセスが追記した無効化を読んで消す
     def sync_invalidation_log
-      size = File.size?(INVALIDATION_LOG) || 0
+      size = File.size?(@invalidation_log) || 0
       return if size <= @log_pos
 
-      data = File.open(INVALIDATION_LOG, 'rb') { |f| f.seek(@log_pos); f.read(size - @log_pos) }
-      complete = data.rindex("\n")
-      return if complete.nil?
+      # 待機中に別スレッドが処理した分を再確認し、無効化が完了してから位置を進める。
+      @log_mutex.synchronize do
+        return if size <= @log_pos
 
-      @log_pos += complete + 1
-      data[0..complete].split("\n").each { |user_id| invalidate_user(user_id) unless user_id.empty? }
+        data = File.open(@invalidation_log, 'rb') { |f| f.seek(@log_pos); f.read(size - @log_pos) }
+        complete = data.rindex("\n")
+        return if complete.nil?
+
+        data[0..complete].split("\n").each { |user_id| invalidate_user(user_id) unless user_id.empty? }
+        @log_pos += complete + 1
+      end
     rescue SystemCallError => e
       Log.error('failed to read session invalidation log', e.message)
       @ready = false
