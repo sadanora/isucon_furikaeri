@@ -66,23 +66,15 @@ module Isureal
       env['isureal.username'] = input[:username]
       raise APIError.new(401, 'invalid_credentials') unless USERNAME_PATTERN.match?(input[:username])
 
-      # 認証はロックもトランザクションも使わずに確かめる。失敗（総当たりの大半）はクエリ1回で返す
-      row = db.get('SELECT id, username, secret_key_hash, display_name, bio, profile_image_id, region, account_type, status FROM users WHERE username = $1', input[:username])
-      raise APIError.new(401, 'invalid_credentials') if row.nil?
+      token = SecureRandom.uuid
+      secret_hash = Digest::SHA256.hexdigest(input[:secret_key])
+      token_hash = Digest::SHA256.hexdigest(token)
+      row = db.with { |conn| conn.login(input[:username], secret_hash, token_hash) }
+      raise APIError.new(401, 'invalid_credentials') unless row
 
       user = User.from_row(row)
-      if user.status != 'active' || user.secret_key_hash != Digest::SHA256.hexdigest(input[:secret_key])
-        raise APIError.new(401, 'invalid_credentials')
-      end
-
-      # 成功時だけ行をロックしてセッションを作る。create_login_session_tx が status='active' を確かめ直すので、
-      # 確認からロックまでの間に退会していたら元の実装と同じく 401 にする
-      session = begin
-        db.transaction { |tx| create_login_session_tx(tx, user.id) }.tap { Isureal.session_cache&.invalidated_here(user.id) }
-      rescue NoRowsError
-        raise APIError.new(401, 'invalid_credentials')
-      end
-      json_response(200, { token: session.token, user: session_user_response(user) })
+      Isureal.session_cache&.invalidated_here(user.id)
+      json_response(200, { token:, user: session_user_response(user) })
     end
 
     def logout_handler

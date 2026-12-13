@@ -23,6 +23,11 @@ module Isureal
     end
 
     def call!(env)
+      if env['REQUEST_METHOD'] == 'GET' && env['PATH_INFO'].start_with?('/api/images/')
+        response = issued_image_response(env)
+        return response if response
+      end
+
       env[Rack::RACK_REQUEST_QUERY_HASH] = {}
       super
     end

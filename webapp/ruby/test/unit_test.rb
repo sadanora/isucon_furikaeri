@@ -47,6 +47,14 @@ class BindTest < Minitest::Test
 end
 
 class ResponseTest < Minitest::Test
+  def test_encode_json_escapes_signed_url_without_changing_literal_backslashes
+    value = { url: '/api/images/id?exp=123&sig=abc', label: '写真', path: 'a\\z' }
+    encoded = Isureal::Response.encode_json(value)
+    assert_includes encoded, '123\u0026sig='
+    assert_equal value, JSON.parse(encoded, symbolize_names: true)
+    assert encoded.end_with?("\n")
+  end
+
   def test_encode_json_escapes_like_go
     assert_equal %({"a":"\\u003cb\\u003e\\u0026\\u0008\\u000c\\\\b\\u2028\\u2029","n":1}\n),
                  Isureal::Response.encode_json({ a: "<b>&\b\f\\b\u2028\u2029", n: 1 })
@@ -77,7 +85,10 @@ class ImageSignatureTest < Minitest::Test
     after = Time.now.to_i
     match = %r{\A/api/images/image-id\?exp=(\d+)&sig=([A-Za-z0-9_-]{43})\z}.match(url)
     refute_nil match, url
-    assert_includes (before + 86_400)..(after + 86_400), match[1].to_i
+    expiry = match[1].to_i
+    assert_equal 0, expiry % 3600
+    assert_operator expiry, :>, before + 23 * 3600
+    assert_operator expiry, :<=, after + 24 * 3600
     assert_equal Isureal::ImageSignature.encode(Isureal::ImageSignature.signature(key, 'image-id', match[1].to_i)), match[2]
   end
 

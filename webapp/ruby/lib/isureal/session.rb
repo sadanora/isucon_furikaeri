@@ -51,45 +51,53 @@ module Isureal
     end
 
     def invalidate_login_session(user_id, token_hash)
-      db.transaction do |tx|
-        tx.get_value!('SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE', user_id)
-        tx.exec(<<~SQL, user_id, token_hash)
-          UPDATE login_sessions
-          SET active = false, invalidated_at = clock_timestamp(), reason = 'logout'
-          WHERE user_id = $1 AND active = true AND token_hash = $2
-        SQL
-      end
+      # 再ログインと競合しても、ログアウト対象のトークンだけを無効にする。
+      db.exec(<<~SQL, user_id, token_hash)
+        UPDATE login_sessions
+        SET active = false, invalidated_at = clock_timestamp(), reason = 'logout'
+        WHERE user_id = $1 AND active = true AND token_hash = $2
+      SQL
       Isureal.session_cache&.invalidated_here(user_id)
     end
+  end
 
-    # 2026-09-03: リファクタリング後にこの関数の利用がないようです。消すのはいかがでしょうか
-    def create_login_session(user_id)
-      db.transaction { |tx| create_login_session_tx(tx, user_id) }
-    end
+  class Connection
+    # 接続専用の関数で認証からセッション作成までを 1 往復で行う。
+    # 同時ログイン時は先行トランザクションのコミット後に作られたセッションも
+    # 無効化できるよう、ロックと UPDATE を VOLATILE 関数内の別の文にする。
+    INSTALL_LOGIN_FUNCTION = <<~SQL
+      CREATE FUNCTION pg_temp.isureal_login(p_name text, p_secret_hash text, p_token_hash text)
+      RETURNS SETOF users LANGUAGE plpgsql VOLATILE AS $$
+      DECLARE
+        account users%ROWTYPE;
+      BEGIN
+        SELECT * INTO account FROM users
+        WHERE username = p_name AND secret_key_hash = p_secret_hash AND status = 'active'
+        FOR NO KEY UPDATE;
+        IF NOT FOUND THEN
+          RETURN;
+        END IF;
 
-    def create_login_session_tx(tx, user_id)
-      random_token = SecureRandom.uuid
-      token_hash = Digest::SHA256.hexdigest(random_token)
-      tx.get_value!("SELECT id FROM users WHERE id = $1 AND status = 'active' FOR NO KEY UPDATE", user_id)
-      # 古いセッションの無効化と新しいセッションの作成を1文で行い、RETURNING で受け取る
-      # （以前は UPDATE・INSERT・読み直しの3往復を、ユーザーの行ロックを持ったまま行っていた）
-      row = tx.get!(<<~SQL, SecureRandom.uuid, user_id, token_hash)
-        WITH replaced AS (
-          UPDATE login_sessions
-          SET active = false, invalidated_at = clock_timestamp(), reason = 'replaced'
-          WHERE user_id = $2 AND active = true
-        )
+        UPDATE login_sessions
+        SET active = false, invalidated_at = clock_timestamp(), reason = 'replaced'
+        WHERE user_id = account.id AND active;
         INSERT INTO login_sessions (id, user_id, token_hash)
-        VALUES ($1, $2, $3)
-        RETURNING user_id, token_hash, created_at
-      SQL
-      session = Session.new(**row)
-      session.token = random_token
-      session
-    end
+        VALUES (gen_random_uuid()::text, account.id, p_token_hash);
+        RETURN NEXT account;
+      END;
+      $$
+    SQL
 
-    def get_login_session(db, session_id)
-      Session.new(**db.get!('SELECT user_id, token_hash, created_at FROM login_sessions WHERE id = $1', session_id))
+    def login(username, secret_hash, token_hash)
+      unless @login_function_installed
+        @raw.exec(INSTALL_LOGIN_FUNCTION)
+        @login_function_installed = true
+      end
+
+      get(<<~SQL, username, secret_hash, token_hash)
+        SELECT id, username, display_name, bio, region, account_type, status
+        FROM pg_temp.isureal_login($1, $2, $3)
+      SQL
     end
   end
 end

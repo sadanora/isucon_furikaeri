@@ -8,10 +8,6 @@ module Isureal
     def self.from_row(row)
       new(**row.slice(*POST_FIELDS))
     end
-
-    def location
-      { kind: location_kind, latitude:, longitude:, locality: }.compact
-    end
   end
 
   module PostLocation
@@ -109,16 +105,16 @@ module Isureal
         ) AS blocked_ids,
         (SELECT ids FROM f) AS friend_ids,
         -- 友達が片側にいる友達関係。友達の ID を配列にしてから引く（IN (副問い合わせ) だと全件走査になる）
-        ARRAY(
+        CASE WHEN $2::boolean THEN ARRAY(
           SELECT fs.user_low_id || ' ' || fs.user_high_id FROM friendships fs
           WHERE fs.user_low_id = ANY((SELECT ids FROM f)::varchar[]) OR fs.user_high_id = ANY((SELECT ids FROM f)::varchar[])
-        ) AS friend_pairs
+        ) ELSE ARRAY[]::text[] END AS friend_pairs
       FROM users u
       WHERE u.id = $1 AND u.status = 'active'
     SQL
 
-    def load_viewer_context(db, viewer_id)
-      row = db.get(VIEWER_CONTEXT_SQL, viewer_id)
+    def load_viewer_context(db, viewer_id, include_second_degree: true)
+      row = db.get(VIEWER_CONTEXT_SQL, viewer_id, include_second_degree)
       return nil if row.nil?
 
       user = User.from_row(row).set_image_key

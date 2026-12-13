@@ -10,7 +10,15 @@ module Isureal
     module_function
 
     def encode_json(value)
-      JSON.generate(value).gsub(JSON_ESCAPE_PATTERN) do |match|
+      json = JSON.generate(value)
+      # 署名付き URL の & だけなら正規表現と match ごとの format を省く。
+      unless json.include?('<') || json.include?('>') || json.include?('\\b') || json.include?('\\f') ||
+             json.include?("\u2028") || json.include?("\u2029")
+        json.gsub!('&', '\u0026')
+        return json << "\n"
+      end
+
+      json.gsub(JSON_ESCAPE_PATTERN) do |match|
         next match if match == '\\\\'
 
         format('\\u%04x', match.start_with?('\\') ? JSON_CONTROL_ESCAPES.fetch(match[1]) : match.ord)

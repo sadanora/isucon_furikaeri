@@ -19,7 +19,7 @@ module Isureal
       ranked = input[:feed] == 'friends-of-friends'
       raise APIError.new(400, 'invalid_pagination') if ranked && input[:before_score].nil? != input[:before_id].empty?
 
-      viewer = load_viewer_context(db, current_session.user_id)
+      viewer = load_viewer_context(db, current_session.user_id, include_second_degree: ranked || input[:feed] == 'following')
       return json_response(200, { items: [], hasMore: false }) if viewer.nil?
 
       # 今日まだ投稿していない人には、ほかの人の投稿は見えない（can_view? が必ず false）。DB を引かずに返す

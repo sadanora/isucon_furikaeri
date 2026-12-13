@@ -11,7 +11,11 @@ module Isureal
   # 並び順: DB の照合順序（en_US.utf8）は、ユーザー名に使える文字（[a-z0-9_.-]）ではバイト順と一致する
   # （実データと無作為の文字列で確認済み）ので、Ruby の文字列比較で ORDER BY username, id と同じ順になる。
   class UserDirectory
-    Entry = Struct.new(:id, :username, :display_name, :active)
+    Entry = Struct.new(:id, :username, :display_name, :active, :search_name)
+
+    def self.normalize(value)
+      value.unicode_normalize(:nfc).downcase(:fold).unicode_normalize(:nfc)
+    end
 
     # 番号を取ってからコミットするまでの間に、後の番号が先にコミットされることがあるので、少し前から読み直す
     RECENT_MARGIN = 20
@@ -27,6 +31,7 @@ module Isureal
     def initialize
       @mutex = Mutex.new
       @entries = {}
+      @trigrams = {}
       @sorted = nil
       @last_seq = nil
     end
@@ -35,11 +40,53 @@ module Isureal
     def sorted(db)
       @mutex.synchronize do
         sync(db)
-        @sorted ||= @entries.values.sort_by { |entry| [entry.username, entry.id] }.freeze
+        # users_username_key により同名のユーザーはいない。
+        @sorted ||= @entries.values.sort_by(&:username).freeze
       end
     end
 
+    # 一致する名前は検索語の全ての 3 文字列を含む。最小の候補集合だけを
+    # スナップショットにし、呼び出し元で検索語全体との部分一致を確かめる。
+    def candidates(db, query)
+      return sorted(db) if query.length < 3
+
+      entries = @mutex.synchronize do
+        sync(db)
+        smallest = nil
+        each_trigram(query) do |gram|
+          bucket = @trigrams[gram]
+          return [] unless bucket
+
+          smallest = bucket if smallest.nil? || bucket.size < smallest.size
+        end
+        smallest.values
+      end
+      entries.sort_by!(&:username)
+    end
+
     private
+
+    def each_trigram(text)
+      (text.length - 2).times { |i| yield text[i, 3] }
+    end
+
+    def update_index(entry, remove: false)
+      return unless entry&.active
+
+      [entry.username, entry.search_name].each do |text|
+        each_trigram(text) do |gram|
+          if remove
+            bucket = @trigrams[gram]
+            next unless bucket
+
+            bucket.delete(entry.id)
+            @trigrams.delete(gram) if bucket.empty?
+          else
+            (@trigrams[gram] ||= {})[entry.id] = entry
+          end
+        end
+      end
+    end
 
     def sync(db)
       if @last_seq
@@ -48,6 +95,7 @@ module Isureal
         return if rows.first[:total] == @entries.size
       end
       @entries = {}
+      @trigrams = {}
       @sorted = nil
       @last_seq = 0
       db.select(FULL_SQL).each { |row| apply(row) }
@@ -56,10 +104,16 @@ module Isureal
     def apply(row)
       seq = Integer(row[:search_seq])
       @last_seq = seq if seq > @last_seq
-      entry = Entry.new(row[:id], row[:username], row[:display_name], row[:status] == 'active').freeze
-      return if @entries[entry.id] == entry
+      id = row[:id]
+      active = row[:status] == 'active'
+      previous = @entries[id]
+      return if previous && previous.username == row[:username] &&
+                previous.display_name == row[:display_name] && previous.active == active
 
-      @entries[entry.id] = entry
+      entry = Entry.new(id, row[:username], row[:display_name], active, UserDirectory.normalize(row[:display_name])).freeze
+      update_index(previous, remove: true)
+      @entries[id] = entry
+      update_index(entry)
       @sorted = nil
     end
   end

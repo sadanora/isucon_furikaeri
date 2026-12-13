@@ -58,3 +58,6 @@ provisioning/aws/supervisor/Pulumi.*.yaml
 # Local agent workspace
 .whywaita/
 .worktrees/
+
+# Local Ruby CPU profiles
+tools/logs/stackprof/**/*.dump

@@ -26,6 +26,7 @@ module Isureal
     @signature_cache_previous = {}
     # 事前計算された署名（exp => { 画像 ID => 署名 }）。SignatureStore が DB から読み込んで入れる
     @precomputed = {}
+    @signed_urls = {}
 
     module_function
 
@@ -93,10 +94,27 @@ module Isureal
       nil
     end
 
+    # このプロセスで発行した URL と完全一致するときだけ、署名の再計算・復号を省く。
+    def issued_expiry(image_id, key, url)
+      cached = @signed_urls[image_id]
+      return unless cached && cached[1] == key && cached[2].bytesize == url.bytesize
+      return unless OpenSSL.fixed_length_secure_compare(cached[2], url)
+
+      cached[0]
+    end
+
     def signed_url(user, image_id)
       exp = current_exp
+      cached = @signed_urls[image_id]
+      return cached[2] if cached && cached[0] == exp && cached[1] == user.image_key
+
       sig = encode(cached_signature(user.image_key, image_id, exp))
-      "/api/images/#{escape_path(image_id)}?exp=#{exp}&sig=#{sig}"
+      url = "/api/images/#{escape_path(image_id)}?exp=#{exp}&sig=#{sig}".freeze
+      @signature_cache_mutex.synchronize do
+        @signed_urls.clear if @signed_urls.size >= SIGNATURE_CACHE_LIMIT
+        @signed_urls[image_id] = [exp, user.image_key, url].freeze
+      end
+      url
     end
 
     def escape_path(value)

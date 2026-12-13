@@ -145,7 +145,11 @@ module Isureal
     end
 
     def query_values
-      @query_values ||= Bind.parse_query(request.query_string).first
+      parsed_query.first
+    end
+
+    def parsed_query
+      @parsed_query ||= Bind.parse_query(request.query_string)
     end
 
     def media_type

@@ -39,11 +39,6 @@ module Isureal
       db.get_value!('SELECT EXISTS(SELECT 1 FROM block_relations WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1))', actor, target)
     end
 
-    def insert_friendship(tx, request)
-      low, high = [request.requester_id, request.recipient_id].minmax
-      tx.exec('INSERT INTO friendships (id, user_low_id, user_high_id, source_request_id) VALUES ($1,$2,$3,$4)', SecureRandom.uuid, low, high, request.id)
-    end
-
     def require_relationship_change(count, status, code)
       raise APIError.new(status, code) if count.zero?
     end

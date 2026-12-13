@@ -136,22 +136,22 @@ module Isureal
       json_response(201, post_response(post, user))
     end
 
-    def post_response(post, user)
-      on_time = post.posted_at <= post.on_time_deadline
+    # Post と DB の行の両方から生成できるよう、共通のキーで参照する。
+    def post_response(post, user, author: relationship_user_response(user))
+      posted_at = post[:posted_at]
+      deadline = post[:on_time_deadline]
+      on_time = posted_at <= deadline
       {
-        id: post.id,
-        author: {
-          id: user.id, username: user.username, displayName: user.display_name,
-          profileImageUrl: profile_image_url(user), bio: user.bio, accountType: user.account_type,
-        },
-        postingWindowId: post.posting_window_id,
-        imageUrl: ImageSignature.signed_url(user, post.image_id),
-        caption: post.caption,
-        visibility: post.visibility,
-        location: post.location,
-        postedAt: Response.format_time(post.posted_at),
+        id: post[:id], author:,
+        postingWindowId: post[:posting_window_id],
+        imageUrl: ImageSignature.signed_url(user, post[:image_id]),
+        caption: post[:caption],
+        visibility: post[:visibility],
+        location: { kind: post[:location_kind], latitude: post[:latitude], longitude: post[:longitude],
+                    locality: post[:locality] }.compact,
+        postedAt: Response.format_time(posted_at),
         onTime: on_time,
-        lateSeconds: on_time ? 0 : (post.posted_at.to_r - post.on_time_deadline.to_r).truncate,
+        lateSeconds: on_time ? 0 : (posted_at.to_r - deadline.to_r).truncate,
       }
     end
 

@@ -20,7 +20,7 @@ module Isureal
     }.freeze
 
     def comment_response(comment, user)
-      { id: comment.id, author: relationship_user_response(user), body: comment.body, createdAt: Response.format_time(comment.created_at) }
+      { id: comment[:id], author: relationship_user_response(user), body: comment[:body], createdAt: Response.format_time(comment[:created_at]) }
     end
 
     def create_comment_handler

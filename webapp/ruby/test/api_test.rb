@@ -120,6 +120,11 @@ class PostAPITest < IntegrationTest
 
     get created['imageUrl']
     assert_status 200
+    path, query = created['imageUrl'].split('?')
+    get "#{path}?#{query.split('&').reverse.join('&')}"
+    assert_status 200
+    get "#{created['imageUrl']}&sig=duplicate"
+    assert_status 403
     request_json('DELETE', "/api/posts/#{created['id']}", token: @alice[:token])
     assert_status 204
     get created['imageUrl']
@@ -196,6 +201,11 @@ class PostAPITest < IntegrationTest
     assert_equal [post_id], body['items'].map { |item| item['id'] }
     assert_equal [reaction['id']], body['items'][0]['realmojis'].map { |item| item['id'] }
     assert_equal [comment['id']], body['items'][0]['comments'].map { |item| item['id'] }
+    request_json('POST', "/api/posts/#{post_id}/comments", { body: 'second' }, token: @bob[:token])
+    assert_status 201
+    request_json('GET', '/api/memories?month=2026-09', token: @alice[:token])
+    assert_equal %w[nice second], body['items'][0]['comments'].map { |item| item['body'] }
+    assert_equal [reaction], body['items'][0]['realmojis']
     request_json('GET', '/api/memories?month=2026-13', token: @alice[:token])
     assert_equal({ 'error' => 'invalid_memory_period' }, body)
 
@@ -219,6 +229,23 @@ class PostAPITest < IntegrationTest
     assert_equal [post_id], manifest.map { |item| item['id'] }
     assert_equal 'images/000001.jpg', manifest[0]['imagePath']
     assert Isureal::JPEG.decode(files.fetch('images/000001.jpg'))
+  end
+
+  def test_duplicate_and_reciprocal_friend_requests
+    request_json('POST', '/api/friend-requests', { recipientId: @bob[:id] }, token: @alice[:token])
+    assert_status 201
+    id = body['relationId']
+    request_json('POST', '/api/friend-requests', { recipientId: @bob[:id] }, token: @alice[:token])
+    assert_status 409
+    request_json('POST', '/api/friend-requests', { recipientId: @alice[:id] }, token: @bob[:token])
+    assert_status 201
+    assert_equal [id, 'accepted'], body.values_at('relationId', 'status')
+    request_json('POST', "/api/friend-requests/#{id}/accept", token: @bob[:token])
+    assert_status 403
+    request_json('POST', '/api/friend-requests', { recipientId: @bob[:id] }, token: @alice[:token])
+    assert_status 409
+    request_json('GET', '/api/relationships/friends', token: @alice[:token])
+    assert_equal ['bob'], body['items'].map { |item| item.dig('user', 'username') }
   end
 
   def test_follow_requires_certification

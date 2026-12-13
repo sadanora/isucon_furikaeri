@@ -73,18 +73,52 @@ module Isureal
       end
     end
 
-    def get_image_handler
-      headers['cache-control'] = 'no-store'
+    # IPBanFilter、ActionLog、AbuseGuard の内側で、発行済み URL の画像を直接返す。
+    # 不一致や期限切れは通常のハンドラへ送り、署名エラーの判定と記録を共通化する。
+    def issued_image_response(env)
+      return if env['HTTP_TRANSFER_ENCODING'] || env['CONTENT_LENGTH'].to_i != 0
+
+      path = env['PATH_INFO']
+      id = path[%r{\A/api/images/([a-zA-Z0-9_-]+)\z}, 1]
+      return unless id
+
+      image = App.image_cache[id]
+      return unless image
+
+      exp = ImageSignature.issued_expiry(id, image.key, "#{path}?#{env['QUERY_STRING']}")
+      return unless exp && exp > Time.now.to_i
+      return unless db.get_value(IMAGE_LIVE_SQL, id, image.owner_user_id)
+      return if exp <= Time.now.to_i
+
+      env['sinatra.route'] = 'GET /api/images/:imageId'
+      headers = { 'cache-control' => 'no-store', 'content-type' => image.media_type,
+                  'content-length' => image.data.bytesize.to_s }
+      [200, headers, [image.data]]
+    end
+
+    # 自分で発行した形式の URL は分割・URL デコードを省く。
+    # 重複、順序違い、エスケープ、本文付きの要求は従来の構文解析で扱う。
+    def image_request
+      if request_body.empty? && (match = /\Aexp=([0-9]+)&sig=([A-Za-z0-9_-]{43})\z/.match(request.query_string))
+        return { image_id: params['imageId'], exp: match[1], sig: match[2] }
+      end
+
       input = begin
         bind(GET_IMAGE_REQUEST)
       rescue HTTPError
         raise APIError.new(403, 'image_forbidden')
       end
-      query, error = Bind.parse_query(request.query_string)
+      query, error = parsed_query
       if error || query.fetch('exp', []).length != 1 || query.fetch('sig', []).length != 1
         raise APIError.new(403, 'image_forbidden')
       end
 
+      input
+    end
+
+    def get_image_handler
+      headers['cache-control'] = 'no-store'
+      input = image_request
       exp = parse_image_exp(input[:exp])
       raise APIError.new(403, 'image_forbidden') if exp.nil? || exp <= Time.now.to_i
 
@@ -92,7 +126,7 @@ module Isureal
       raise APIError.new(403, 'image_forbidden') if sig.nil? || sig.bytesize != 32
 
       # 画像の中身・持ち主・持ち主の鍵は変わらないので、プロセス内にキャッシュする。
-    # SignatureStore が起動時に全画像を読み込み、その後も新しい画像を足していく（ここで DB を引くのはその前に来たときだけ）
+      # SignatureStore が起動時に全画像を読み込み、その後も新しい画像を足していく（ここで DB を引くのはその前に来たときだけ）
       image = cached_image(input[:image_id])
       raise APIError.new(403, 'image_forbidden') if image.nil?
 

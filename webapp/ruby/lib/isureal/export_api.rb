@@ -17,12 +17,13 @@ module Isureal
         ORDER BY p.posted_at, p.id
       SQL
 
+      author_info = relationship_user_response(author)
       archive = Zip::OutputStream.write_buffer(StringIO.new) do |writer|
         items = posts.each_with_index.map do |row, index|
           image_path = format('images/%06d.jpg', index + 1)
           writer.put_next_entry(image_path, '', Zip::ExtraField.new, Zip::Entry::STORED)
           writer.write(row[:image_data])
-          post_response(Post.from_row(row), author).merge(imagePath: image_path)
+          post_response(row, author, author: author_info).merge!(imagePath: image_path)
         end
         writer.put_next_entry('posts.json')
         writer.write(Response.encode_json(items))

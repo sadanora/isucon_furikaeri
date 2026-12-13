@@ -12,28 +12,9 @@ module Isureal
       user_id: { param: 'userId' },
     }.freeze
 
-    def normalize_search_text(value)
-      value.unicode_normalize(:nfc).downcase(:fold).unicode_normalize(:nfc)
-    end
-
-    # ユーザー名・表示名の正規化の結果を覚えておく（検索のたびに全ユーザー分を計算していたため）
-    SEARCH_TEXT_CACHE_LIMIT = 200_000
-    @search_text_cache = {}
-    class << self
-      attr_reader :search_text_cache
-    end
-
     @user_directory = UserDirectory.new
     class << self
       attr_reader :user_directory
-    end
-
-    def cached_search_text(value)
-      cache = App.search_text_cache
-      cache[value] ||= begin
-        cache.clear if cache.size >= SEARCH_TEXT_CACHE_LIMIT
-        normalize_search_text(value)
-      end
     end
 
     def search_users_handler
@@ -43,19 +24,20 @@ module Isureal
 
       viewer = current_session.user_id
       # 一覧はプロセス内のもの（UserDirectory）を使い、一致した（最大 51 人の）全項目だけを DB から読む
-      entries = App.user_directory.sorted(db)
+      query = UserDirectory.normalize(input[:q])
+      entries = App.user_directory.candidates(db, query)
       start = 0
       unless input[:before_username].empty?
         cursor = [input[:before_username], input[:before_id]]
         start = entries.bsearch_index { |entry| ([entry.username, entry.id] <=> cursor).positive? } || entries.length
       end
       blocked = get_blocked_user_ids(db, viewer)
-      query = normalize_search_text(input[:q])
       matched = []
       (start...entries.length).each do |index|
         entry = entries[index]
         next if !entry.active || entry.id == viewer
-        next if !cached_search_text(entry.username).include?(query) && !cached_search_text(entry.display_name).include?(query)
+        # username は小文字 ASCII のみ。表示名は一覧更新時に正規化済み。
+        next unless entry.username.include?(query) || entry.search_name.include?(query)
         next if blocked[entry.id]
 
         matched << entry.id

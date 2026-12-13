@@ -24,8 +24,8 @@ module Isureal
 
     def realmoji_response(reaction, user)
       {
-        id: reaction.id, reactor: relationship_user_response(user), reactionType: reaction.reaction_type,
-        imageUrl: ImageSignature.signed_url(user, reaction.image_id), createdAt: Response.format_time(reaction.created_at),
+        id: reaction[:id], reactor: relationship_user_response(user), reactionType: reaction[:reaction_type],
+        imageUrl: ImageSignature.signed_url(user, reaction[:image_id]), createdAt: Response.format_time(reaction[:created_at]),
       }
     end
 
