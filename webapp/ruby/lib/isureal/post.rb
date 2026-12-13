@@ -67,14 +67,16 @@ module Isureal
       row && Post.from_row(row)
     end
 
+    POSTS_WITH_AUTHOR_SQL = <<~SQL
+      SELECT #{POST_COLUMNS}, #{USER_COLUMNS.map { |c| %(u.#{c} AS "author.#{c}") }.join(', ')}
+      FROM posts p
+      JOIN posting_windows w ON w.id = p.posting_window_id
+      JOIN users u ON u.id = p.author_id AND u.status = 'active'
+      WHERE p.deleted_at IS NULL
+    SQL
+
     def select_posts_with_author(db, conditions, *args)
-      rows = db.select(<<~SQL, *args)
-        SELECT #{POST_COLUMNS}, #{user_columns_as('u', 'author')}
-        FROM posts p
-        JOIN posting_windows w ON w.id = p.posting_window_id
-        JOIN users u ON u.id = p.author_id AND u.status = 'active'
-        WHERE p.deleted_at IS NULL #{conditions}
-      SQL
+      rows = db.select(POSTS_WITH_AUTHOR_SQL + conditions, *args)
       rows.map { |row| Post.from_row(row).tap { |post| post.author = User.from_row(row, 'author').set_image_key } }
     end
 
@@ -104,17 +106,18 @@ module Isureal
           FROM block_relations WHERE blocker_id = $1 OR blocked_id = $1
         ) AS blocked_ids,
         (SELECT ids FROM f) AS friend_ids,
-        -- 友達が片側にいる友達関係。友達の ID を配列にしてから引く（IN (副問い合わせ) だと全件走査になる）
-        CASE WHEN $2::boolean THEN ARRAY(
-          SELECT fs.user_low_id || ' ' || fs.user_high_id FROM friendships fs
-          WHERE fs.user_low_id = ANY((SELECT ids FROM f)::varchar[]) OR fs.user_high_id = ANY((SELECT ids FROM f)::varchar[])
-        ) ELSE ARRAY[]::text[] END AS friend_pairs
+        -- 友達からたどれる相手だけを返す。共通の友達の人数を数えるため重複を残す。
+        ARRAY(
+          SELECT user_high_id FROM friendships WHERE user_low_id = ANY((SELECT ids FROM f)::varchar[])
+          UNION ALL
+          SELECT user_low_id FROM friendships WHERE user_high_id = ANY((SELECT ids FROM f)::varchar[])
+        ) AS second_degree_ids
       FROM users u
       WHERE u.id = $1 AND u.status = 'active'
     SQL
 
-    def load_viewer_context(db, viewer_id, include_second_degree: true)
-      row = db.get(VIEWER_CONTEXT_SQL, viewer_id, include_second_degree)
+    def load_viewer_context(db, viewer_id)
+      row = db.get(VIEWER_CONTEXT_SQL, viewer_id)
       return nil if row.nil?
 
       user = User.from_row(row).set_image_key
@@ -124,16 +127,9 @@ module Isureal
       row[:friend_ids].each { |id| viewer.friends[id] = true }
       return viewer if viewer.friends.empty?
 
-      row[:friend_pairs].each do |pair|
-        low, high = pair.split(' ', 2)
-        if viewer.friends[low]
-          viewer.friends_of_friends[high] = true
-          viewer.mutual_friends[high] += 1 if high != viewer.id
-        end
-        if viewer.friends[high]
-          viewer.friends_of_friends[low] = true
-          viewer.mutual_friends[low] += 1 if low != viewer.id
-        end
+      row[:second_degree_ids].each do |id|
+        viewer.friends_of_friends[id] = true
+        viewer.mutual_friends[id] += 1 if id != viewer_id
       end
       viewer
     end

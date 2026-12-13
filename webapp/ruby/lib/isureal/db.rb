@@ -35,6 +35,9 @@ module Isureal
 
     def select(...) = with { |conn| conn.select(...) }
 
+    # PG::Result は取得済みの行を保持し、必要な列だけを後からデコードできる。
+    def select_result(...) = with { |conn| conn.select_result(...) }
+
     def select_values(...) = with { |conn| conn.select_values(...) }
 
     def exec(...) = with { |conn| conn.exec(...) }
@@ -71,7 +74,9 @@ module Isureal
       result.getvalue(0, 0)
     end
 
-    def select(sql, *params) = query(sql, params).to_a
+    def select_result(sql, *params) = query(sql, params)
+
+    def select(...) = select_result(...).to_a
 
     def select_values(sql, *params) = query(sql, params).column_values(0)
 

@@ -156,22 +156,16 @@ module Isureal
     end
 
     def get_my_current_post_handler
-      user_id = current_session.user_id
-      post_id = db.get_value(<<~SQL, user_id)
-        SELECT p.id FROM posts p
-        JOIN posting_windows w ON w.id = p.posting_window_id
-        JOIN users u ON u.id = p.author_id
-        JOIN posting_windows current ON current.region = u.region AND current.ended_at IS NULL
-                                   AND current.local_date = w.local_date
-        WHERE p.author_id = $1 AND p.deleted_at IS NULL
+      # 地域移動前に同じ日付で投稿した場合も含めて、投稿と本人の情報を一緒に取得する。
+      row = db.get(POSTS_WITH_AUTHOR_SQL + <<~SQL, current_session.user_id)
+        AND p.author_id = $1 AND w.local_date = (
+          SELECT local_date FROM posting_windows WHERE region = u.region AND ended_at IS NULL
+        )
+        LIMIT 1
       SQL
-      raise APIError.new(404, 'post_not_found') if post_id.nil?
+      raise APIError.new(404, 'post_not_found') unless row
 
-      post = get_post(db, post_id)
-      raise APIError.new(404, 'post_not_found') if post.nil?
-
-      user = get_user(db, user_id) or raise NoRowsError
-      json_response(200, post_response(post, user))
+      json_response(200, post_response(row, User.from_row(row, 'author').set_image_key))
     end
 
     def get_post_handler

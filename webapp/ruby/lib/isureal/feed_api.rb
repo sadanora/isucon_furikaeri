@@ -11,52 +11,77 @@ module Isureal
       before_id: { query: 'beforeId' },
     }.freeze
 
+    # 友達・公開フィードは時系列順。閲覧者の投稿条件と双方向のブロックを
+    # 同じスナップショットで確認し、絞り込み後の 51 件目で次ページを判定する。
+    TIMELINE_SQL = POSTS_WITH_AUTHOR_SQL + <<~SQL
+      AND p.author_id <> $1 AND w.ended_at IS NULL
+      AND p.posting_window_id = ANY(ARRAY(SELECT id FROM posting_windows WHERE ended_at IS NULL))
+      AND ($2::timestamptz IS NULL OR (p.posted_at, p.id) < ($2, $3))
+      AND EXISTS (
+        SELECT 1 FROM users viewer
+        JOIN posting_windows current ON current.region = viewer.region AND current.ended_at IS NULL
+        JOIN posting_windows posted ON posted.local_date = current.local_date
+        JOIN posts own ON own.posting_window_id = posted.id AND own.author_id = viewer.id
+        WHERE viewer.id = $1 AND viewer.status = 'active' AND own.deleted_at IS NULL
+      )
+      AND p.author_id <> ALL(ARRAY(
+        SELECT CASE WHEN blocker_id = $1 THEN blocked_id ELSE blocker_id END
+        FROM block_relations WHERE blocker_id = $1 OR blocked_id = $1
+      ))
+    SQL
+    TIMELINE_ORDER = ' ORDER BY p.posted_at DESC, p.id DESC LIMIT 51'
+    PUBLIC_FEED_SQL = TIMELINE_SQL + "AND p.visibility = 'public'" + TIMELINE_ORDER
+    FRIENDS_FEED_SQL = TIMELINE_SQL + <<~SQL + TIMELINE_ORDER
+      AND p.visibility IN ('public', 'friends', 'friends_of_friends')
+      AND p.author_id = ANY(ARRAY(
+        SELECT CASE WHEN user_low_id = $1 THEN user_high_id ELSE user_low_id END
+        FROM friendships WHERE user_low_id = $1 OR user_high_id = $1
+      ))
+    SQL
+
+    def timeline_response(sql, input)
+      rows = db.select(sql, current_session.user_id, input[:before_posted_at], input[:before_id])
+      items = rows.first(50).map do |row|
+        post_response(row, User.from_row(row, 'author').set_image_key)
+      end
+      json_response(200, { items:, hasMore: rows.length > 50 })
+    end
+
     def get_feed_handler
       input = bind(GET_FEED_REQUEST)
       raise APIError.new(400, 'invalid_post') unless FEEDS.include?(input[:feed])
       raise APIError.new(400, 'invalid_pagination') if input[:before_posted_at].nil? != input[:before_id].empty?
 
+      return timeline_response(FRIENDS_FEED_SQL, input) if input[:feed] == 'friends'
+      return timeline_response(PUBLIC_FEED_SQL, input) if input[:feed] == 'public'
+
       ranked = input[:feed] == 'friends-of-friends'
       raise APIError.new(400, 'invalid_pagination') if ranked && input[:before_score].nil? != input[:before_id].empty?
 
-      viewer = load_viewer_context(db, current_session.user_id, include_second_degree: ranked || input[:feed] == 'following')
+      viewer = load_viewer_context(db, current_session.user_id)
       return json_response(200, { items: [], hasMore: false }) if viewer.nil?
 
       # 今日まだ投稿していない人には、ほかの人の投稿は見えない（can_view? が必ず false）。DB を引かずに返す
       return json_response(200, { items: [], hasMore: false }) unless viewer.has_posted_today
 
-      following = {}
-      if input[:feed] == 'following'
-        db.select_values('SELECT followee_id FROM follows WHERE follower_id = $1', viewer.id).each { |id| following[id] = true }
-      end
-      # フィードの種類に合う投稿だけを DB で絞り込む（以前は開いている投稿期間の全投稿を読んで Ruby で絞っていた）。
-      # 絞り込みは matches_feed? を必ず満たしうるものに限り、最終的な判定は下の Ruby 側で従来どおり行う
-      feed_filter, filter_arg =
-        case input[:feed]
-        when 'public' then ["AND p.visibility = 'public'", nil]
-        else
-          authors = case input[:feed]
-                    when 'friends' then viewer.friends.keys
-                    when 'friends-of-friends' then viewer.friends_of_friends.keys.reject { |id| viewer.friends[id] }
-                    else following.keys
-                    end
-          return json_response(200, { items: [], hasMore: false }) if authors.empty?
+      authors = if ranked
+                  viewer.friends_of_friends.keys.reject { |id| viewer.friends[id] }
+                else
+                  db.select_values('SELECT followee_id FROM follows WHERE follower_id = $1', viewer.id)
+                end
+      return json_response(200, { items: [], hasMore: false }) if authors.empty?
 
-          ['AND p.author_id = ANY($4::varchar[])', Isureal.pg_text_array(authors)]
-        end
       before_posted_at, before_id = ranked ? [nil, ''] : input.values_at(:before_posted_at, :before_id)
-      args = [viewer.id, before_posted_at, before_id]
-      args << filter_arg if filter_arg
-      posts = select_posts_with_author(db, <<~SQL, *args)
+      posts = select_posts_with_author(db, <<~SQL, viewer.id, before_posted_at, before_id, Isureal.pg_text_array(authors))
         AND p.author_id <> $1 AND w.ended_at IS NULL
         -- 開いている投稿期間の ID を先に配列で求め、posts はインデックス（posting_window_id）で引かせる。
         -- 使い回しの実行計画が posts の全件走査を選ぶことがあるため
         AND p.posting_window_id = ANY(ARRAY(SELECT id FROM posting_windows WHERE ended_at IS NULL))
         AND ($2::timestamptz IS NULL OR (p.posted_at, p.id) < ($2, $3))
-        #{feed_filter}
+        AND p.author_id = ANY($4::varchar[])
         ORDER BY p.posted_at DESC, p.id DESC
       SQL
-      candidates = posts.select { |post| viewer.can_view?(post) && matches_feed?(viewer, following, post, input[:feed]) }
+      candidates = posts.select { |post| viewer.can_view?(post) }
       scores = {}
       if ranked
         scores = recommendation_scores(db, viewer, candidates)
@@ -116,16 +141,6 @@ module Isureal
 
       posts.to_h do |post|
         [post.id, (10 * friend_engagements[post.id]) + (3 * viewer.mutual_friends[post.author_id]) + [connections[post.author_id], 30].min]
-      end
-    end
-
-    def matches_feed?(viewer, following, post, feed)
-      case feed
-      when 'public' then post.visibility == 'public'
-      when 'following' then following[post.author_id]
-      when 'friends' then viewer.friends[post.author_id]
-      when 'friends-of-friends' then !viewer.friends[post.author_id] && viewer.friends_of_friends[post.author_id]
-      else false
       end
     end
   end

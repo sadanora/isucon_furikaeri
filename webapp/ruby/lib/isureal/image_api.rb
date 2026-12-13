@@ -20,7 +20,9 @@ module Isureal
     end
 
     CachedImage = Struct.new(:owner_user_id, :key, :media_type, :data)
-    IMAGE_CACHE_LIMIT = 100_000 # 画像は 1〜2KB なので、上限まで入っても 200MB 程度
+    IMAGE_CACHE_LIMIT = 50_000
+    IMAGE_CACHE_BYTES = 64 * 1024 * 1024
+    @image_bytes = 0
     @image_cache = {}
     @image_cache_mutex = Mutex.new
     class << self
@@ -68,7 +70,15 @@ module Isureal
 
     def self.store_cached_image(image_id, image)
       image_cache_mutex.synchronize do
-        image_cache.clear if image_cache.size >= IMAGE_CACHE_LIMIT
+        return image if image.data.bytesize > IMAGE_CACHE_BYTES
+        return image_cache[image_id] if image_cache.key?(image_id)
+
+        # 読み込み順に必要な分だけ追い出し、上限到達時の全消去を避ける。
+        while image_cache.size >= IMAGE_CACHE_LIMIT || @image_bytes + image.data.bytesize > IMAGE_CACHE_BYTES
+          _, oldest = image_cache.shift
+          @image_bytes -= oldest.data.bytesize
+        end
+        @image_bytes += image.data.bytesize
         image_cache[image_id] = image
       end
     end
@@ -126,7 +136,7 @@ module Isureal
       raise APIError.new(403, 'image_forbidden') if sig.nil? || sig.bytesize != 32
 
       # 画像の中身・持ち主・持ち主の鍵は変わらないので、プロセス内にキャッシュする。
-      # SignatureStore が起動時に全画像を読み込み、その後も新しい画像を足していく（ここで DB を引くのはその前に来たときだけ）
+      # 先読み前やキャッシュから追い出された画像は DB から取得する。
       image = cached_image(input[:image_id])
       raise APIError.new(403, 'image_forbidden') if image.nil?
 
