@@ -35,13 +35,16 @@ docker compose down -v
 Router の設定は、本番の Router AMI と同じく `isureal-router-control` が配信します。
 `router-control` コンテナは Router と同じネットワーク名前空間の `127.0.0.1:18082` で待ち受け、ホストには公開しません。
 
-## Ruby 実装で起動
+## Ruby 実装への切り替え
 
-`ISUREAL_WEBAPP_LANGUAGE=ruby` を付けて起動すると、アプリコンテナが Ruby 実装（`webapp/ruby`）になります。Go に戻すときは付けずに起動し直します。
+Docker Compose は既定で Go 実装を起動します。起動後でも次のコマンドでアプリコンテナを Ruby 実装（`webapp/ruby`）に切り替えられます。
+実装ごとに Dockerfile が異なるため、[競技 VM の手順](../../docs/manual.md#リファレンス実装の切り替え方法)で使う `systemctl` の代わりにイメージを再ビルドします。
 
 ```bash
 ISUREAL_WEBAPP_LANGUAGE=ruby docker compose up -d --build --wait
 ```
+
+言語指定はこのコマンドだけに適用されます。Go に戻すには `docker compose up -d --build --wait` を実行します。
 
 ## Rust 実装で起動
 

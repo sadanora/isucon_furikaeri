@@ -5,13 +5,13 @@ routes.sh
 # 転送の設定。ISUREAL_OFFLOAD_MEMORIES / ISUREAL_OFFLOAD_EXPORT に転送先（http://<サーバの IP>）があれば、
 # Memories・エクスポートをそのサーバへ送る。転送先がリージョンの一致を確かめないよう、
 # 共有の合言葉（ISUREAL_OFFLOAD_SECRET）を付ける
-mkdir -p /etc/nginx/isureal-offload
-rm -f /etc/nginx/isureal-offload/*.conf /etc/nginx/conf.d/10-isureal-offload.conf
+mkdir -p /etc/nginx/isureal-offload /etc/nginx/isureal-http.d
+rm -f /etc/nginx/isureal-offload/*.conf /etc/nginx/isureal-http.d/10-isureal-offload.conf
 offload() {
   local name=$1 target=$2 location=$3
   [ -n "$target" ] && [ -n "${ISUREAL_OFFLOAD_SECRET:-}" ] || return 0
   printf 'upstream offload_%s {\n  server %s;\n  keepalive 32;\n}\n' "$name" "${target#http://}" \
-    >>/etc/nginx/conf.d/10-isureal-offload.conf
+    >>/etc/nginx/isureal-http.d/10-isureal-offload.conf
   printf '%s\n' \
     "location ${location} {" \
     "  proxy_pass http://offload_${name};" \

@@ -13,13 +13,11 @@ networks:
   db-asia_net: *unprotected
 
 # ---- 計測用（tools/bench.sh で集計）----
-x-measure-volumes: &measure-volumes
-  volumes:
-  - ./tools/measure/nginx-ltsv.conf:/etc/nginx/conf.d/00-ltsv.conf:ro
+x-measure-log: &measure-log ./tools/measure/nginx-ltsv.conf:/etc/nginx/isureal-http.d/00-ltsv.conf:ro
 
-# Puma の構成を .env から変えて比べるため（既定値はアプリの既定と同じ）
+# ローカル計測用の Puma 設定。環境変数で一時的に変更できる。
 x-puma-env: &puma-env
-  ISUREAL_WORKERS: ${ISUREAL_WORKERS:-2}
+  ISUREAL_WORKERS: ${ISUREAL_WORKERS:-1}
   ISUREAL_THREADS: ${ISUREAL_THREADS:-16}
   ISUREAL_DB_POOL_SIZE: ${ISUREAL_DB_POOL_SIZE:-15}
   # CPU プロファイル（1 で有効。結果は tools/logs/stackprof/<リージョン>/ に出る）
@@ -30,7 +28,7 @@ x-puma-env: &puma-env
 services:
   app-asia:
     volumes:
-    - ./tools/measure/nginx-ltsv.conf:/etc/nginx/conf.d/00-ltsv.conf:ro
+    - *measure-log
     - ./tools/logs/stackprof/asia:/tmp/stackprof
     environment:
       <<: *puma-env
@@ -39,7 +37,7 @@ services:
       ISUREAL_OFFLOAD_EXPORT: ${ISUREAL_OFFLOAD_EXPORT-http://172.29.3.10}
   app-europe:
     volumes:
-    - ./tools/measure/nginx-ltsv.conf:/etc/nginx/conf.d/00-ltsv.conf:ro
+    - *measure-log
     - ./tools/logs/stackprof/europe:/tmp/stackprof
     environment:
       <<: *puma-env
@@ -47,7 +45,7 @@ services:
       ISUREAL_SIG_PRECOMPUTE: ${ISUREAL_SIG_PRECOMPUTE_EUROPE-0/2}
   app-america:
     volumes:
-    - ./tools/measure/nginx-ltsv.conf:/etc/nginx/conf.d/00-ltsv.conf:ro
+    - *measure-log
     - ./tools/logs/stackprof/america:/tmp/stackprof
     environment:
       <<: *puma-env
