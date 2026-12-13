@@ -30,13 +30,18 @@ api_pid=$!
 # 投稿期間を開く要求の送信時刻からゲート通過時間が測られるため、ここが遅れると全員の通過が遅れる
 ISUREAL_PORT=8081 ISUREAL_WORKERS=0 ISUREAL_THREADS=4 ISUREAL_DB_POOL_SIZE=4 ISUREAL_STACKPROF=0 ISUREAL_PRELOAD_IMAGES=0 isureal &
 admin_pid=$!
+extra_pids=()
+if [ -x /usr/local/bin/start-spinel ]; then
+  /usr/local/bin/start-spinel &
+  extra_pids+=("$!")
+fi
 nginx -g 'daemon off;' &
 nginx_pid=$!
 cleanup() {
   trap - EXIT TERM INT
-  kill -TERM "$api_pid" "$admin_pid" "$nginx_pid" 2>/dev/null || true
-  wait "$api_pid" "$admin_pid" "$nginx_pid" 2>/dev/null || true
+  kill -TERM "$api_pid" "$admin_pid" "$nginx_pid" "${extra_pids[@]}" 2>/dev/null || true
+  wait "$api_pid" "$admin_pid" "$nginx_pid" "${extra_pids[@]}" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 0' TERM INT
-wait -n "$api_pid" "$admin_pid" "$nginx_pid"
+wait -n "$api_pid" "$admin_pid" "$nginx_pid" "${extra_pids[@]}"

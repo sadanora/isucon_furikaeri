@@ -1,0 +1,16 @@
+# compose.yaml, compose.override.yaml の後に読み込む。
+x-spinel: &spinel
+  image: isureal-spinel:dev
+  build:
+    dockerfile: deploy/dev/app-ruby.Dockerfile
+    target: spinel
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/healthz && curl -fsS http://127.0.0.1:8082/healthz"]
+
+services:
+  app-asia:
+    <<: *spinel
+  app-europe:
+    <<: *spinel
+  app-america:
+    <<: *spinel
